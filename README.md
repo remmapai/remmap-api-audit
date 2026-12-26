@@ -48,7 +48,7 @@ remmap-api-audit audit ./specs --changed-since origin/main
 remmap-api-audit audit ./specs --write-baseline .api-audit-baseline.json --fail-on none
 remmap-api-audit audit ./specs --baseline .api-audit-baseline.json --fail-on warning
 
-# List all 32 rules
+# List all 35 rules
 remmap-api-audit list-rules
 ```
 
@@ -106,7 +106,7 @@ remmap-api-audit list-rules
 
 ```yaml
 - name: Audit OpenAPI specs
-  uses: remmapai/remmap-api-audit@v0.1.0
+  uses: remmapai/remmap-api-audit@v0.2.0
   with:
     path: ./openapi
     fail-on: error

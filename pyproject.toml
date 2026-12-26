@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "remmap-api-audit"
-version = "0.1.0"
-description = "Zero-dependency offline OpenAPI 3.0-3.2 security and AI agent usability auditor (OWASP API Security Top 10, SARIF 2.1.0, HTML/Markdown, MCP server)."
+version = "0.2.0"
+description = "Zero-dependency offline OpenAPI 3.0-3.2 & Swagger 2.0 security and AI agent usability auditor (35 rules, OWASP API Top 10, webhooks/callbacks, local $ref resolution, --fix, SARIF 2.1.0, MCP server)."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"

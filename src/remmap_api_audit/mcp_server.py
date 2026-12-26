@@ -9,6 +9,7 @@ from typing import Any
 
 from . import __version__
 from .engine import audit_file, audit_text
+from .fixer import apply_fixes
 from .report import summarize
 from .rules import RULE_ORDER, RULES
 
@@ -16,13 +17,13 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "audit_openapi_spec",
         "description": (
-            "Audit an OpenAPI 3.0, 3.1, or 3.2 specification (JSON or YAML text) offline for OWASP API Security "
+            "Audit an OpenAPI 3.0-3.2 or Swagger 2.0 specification (JSON or YAML text) offline for OWASP API Security "
             "Top 10 (2023) issues and AI agent usability gaps."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "spec": {"type": "string", "description": "Raw OpenAPI JSON or YAML document text"},
+                "spec": {"type": "string", "description": "Raw OpenAPI/Swagger JSON or YAML document text"},
                 "format": {"type": "string", "enum": ["auto", "json", "yaml"], "default": "auto"},
             },
             "required": ["spec"],
@@ -30,14 +31,30 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "audit_openapi_file",
-        "description": "Audit a local OpenAPI 3.0-3.2 JSON or YAML file by path, offline.",
+        "description": "Audit a local OpenAPI 3.0-3.2 or Swagger 2.0 JSON or YAML file by path, offline.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Path to a local OpenAPI JSON/YAML file"},
+                "path": {"type": "string", "description": "Path to a local OpenAPI/Swagger JSON/YAML file"},
                 "format": {"type": "string", "enum": ["auto", "json", "yaml"], "default": "auto"},
+                "allow_parent_refs": {"type": "boolean", "default": False},
             },
             "required": ["path"],
+        },
+    },
+    {
+        "name": "fix_openapi_spec",
+        "description": (
+            "Apply safe deterministic fixes (https:// upgrade, 429 response stubs, missing operationIds, CORS wildcard "
+            "tightening) to an OpenAPI/Swagger spec and return the unified diff and patched text."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "spec": {"type": "string", "description": "Raw OpenAPI/Swagger JSON or YAML document text"},
+                "format": {"type": "string", "enum": ["auto", "json", "yaml"], "default": "auto"},
+            },
+            "required": ["spec"],
         },
     },
     {
@@ -64,7 +81,7 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         p = Path(str(args.get("path", "")))
         if not p.is_file():
             raise ValueError(f"file not found: {p}")
-        res = audit_file(p, input_format=fmt)
+        res = audit_file(p, input_format=fmt, allow_parent_refs=bool(args.get("allow_parent_refs", False)))
         return {
             "path": str(p),
             "openapi_version": res.openapi_version,
@@ -73,6 +90,14 @@ def _call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "operations": res.operation_count,
             "summary": summarize(res.findings),
             "findings": [f.to_dict() for f in res.findings],
+        }
+    if name == "fix_openapi_spec":
+        fres = apply_fixes(str(args.get("spec", "")), target="<spec>", input_format=fmt)
+        return {
+            "format": fres.fmt,
+            "changes": fres.changes,
+            "diff": fres.diff,
+            "patched": fres.patched_text,
         }
     if name == "list_rules":
         return {"count": len(RULE_ORDER), "rules": [RULES[rid].to_dict() for rid in RULE_ORDER]}

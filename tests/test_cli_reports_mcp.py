@@ -44,7 +44,7 @@ class TestReportFormatters(unittest.TestCase):
 
     def test_text_format(self) -> None:
         out = format_text(self.res.findings, files=self.files)
-        self.assertIn("remmap-api-audit 0.1.0", out)
+        self.assertIn("remmap-api-audit 0.2.0", out)
         self.assertIn("API003", out)
         self.assertIn("API017", out)
 
@@ -151,7 +151,7 @@ class TestCLI(unittest.TestCase):
             rc = cli_main(["list-rules", "--format", "json"])
         self.assertEqual(rc, 0)
         rules = json.loads(buf.getvalue())
-        self.assertEqual(len(rules), 32)
+        self.assertEqual(len(rules), 35)
 
     def test_cli_fail_on_and_rule_filters(self) -> None:
         buf = io.StringIO()
@@ -205,7 +205,7 @@ class TestMCPServer(unittest.TestCase):
         tl = handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         assert tl is not None
         names = [t["name"] for t in tl["result"]["tools"]]
-        self.assertEqual(names, ["audit_openapi_spec", "audit_openapi_file", "list_rules"])
+        self.assertEqual(names, ["audit_openapi_spec", "audit_openapi_file", "fix_openapi_spec", "list_rules"])
 
     def test_mcp_audit_spec_and_file_and_list_rules(self) -> None:
         r1 = handle_request(
@@ -244,7 +244,7 @@ class TestMCPServer(unittest.TestCase):
         )
         assert r3 is not None
         p3 = json.loads(r3["result"]["content"][0]["text"])
-        self.assertEqual(p3["count"], 32)
+        self.assertEqual(p3["count"], 35)
 
     def test_mcp_error_handling(self) -> None:
         r_bad = handle_request(

@@ -98,10 +98,10 @@ def _rule_ids(spec_dict: dict[str, Any]) -> set[str]:
 
 
 class TestRuleCatalogAndExamples(unittest.TestCase):
-    def test_rule_catalog_has_32_rules(self) -> None:
-        self.assertEqual(len(RULES), 32)
-        self.assertEqual(len(RULE_ORDER), 32)
-        for i in range(1, 33):
+    def test_rule_catalog_has_35_rules(self) -> None:
+        self.assertEqual(len(RULES), 35)
+        self.assertEqual(len(RULE_ORDER), 35)
+        for i in range(1, 36):
             self.assertIn(f"API{i:03d}", RULES)
 
     def test_base_hardened_spec_has_zero_findings(self) -> None:

@@ -1,4 +1,4 @@
-"""Core OpenAPI 3.0-3.2 auditing engine implementing API001-API032."""
+"""Core OpenAPI 3.0-3.2 & Swagger 2.0 auditing engine implementing API001-API035."""
 
 from __future__ import annotations
 
@@ -172,6 +172,16 @@ _VERSION_SEGMENT_RE = re.compile(r"(?:^|/)v[0-9]+(?:\.[0-9]+)?(?:/|$)", re.IGNOR
 _LOOPBACK_HTTP_RE = re.compile(r"^http://(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?(?:/|$)", re.IGNORECASE)
 _MIGRATION_HINT_RE = re.compile(r"\b(?:sunset|migrat|replac|use\s+/|removed|deprecated\s+in\s+favor|v[0-9]+)\b", re.IGNORECASE)
 
+_ADMIN_PATH_RE = re.compile(
+    r"(?:^|/)(?:admin|admins|internal|superuser|superadmin|manage|management|system|staff|roles|permissions|audit[-_]?logs?|bulk|batch|impersonate|org[-_]?settings?)(?:/|$)",
+    re.IGNORECASE,
+)
+_PRIVILEGED_SCOPE_RE = re.compile(
+    r"(?:^|[:._/-])(?:admin|write|delete|manage|super|root|staff|internal|owner|operator|security|config|purge|bulk|edit|modify|update|create|all|\*)(?:$|[:._/-])",
+    re.IGNORECASE,
+)
+_PRIVILEGED_OPID_KEYWORDS = ("bulk", "batch", "admin", "purge", "impersonate")
+
 
 @dataclass
 class AuditResult:
@@ -229,11 +239,11 @@ def _schema_depth(spec: LoadedSpec, schema: Any, seen: frozenset[str] = frozense
     if not isinstance(schema, dict) or depth > 20:
         return depth
     ref = schema.get("$ref")
-    if isinstance(ref, str) and ref.startswith("#/"):
+    if isinstance(ref, str):
         if ref in seen:
             return depth
         seen = seen | {ref}
-        resolved = spec.resolve_ref(ref)
+        resolved = spec.deref({"$ref": ref})
         if isinstance(resolved, dict):
             schema = resolved
     max_d = depth
@@ -270,10 +280,10 @@ def _is_array_schema(spec: LoadedSpec, schema: Any, seen: frozenset[str] = froze
     if not isinstance(schema, dict):
         return False
     ref = schema.get("$ref")
-    if isinstance(ref, str) and ref.startswith("#/"):
+    if isinstance(ref, str):
         if ref in seen:
             return False
-        resolved = spec.resolve_ref(ref)
+        resolved = spec.deref({"$ref": ref})
         if isinstance(resolved, dict):
             return _is_array_schema(spec, resolved, seen | {ref})
     if "array" in _schema_types(schema):
@@ -284,12 +294,177 @@ def _is_array_schema(spec: LoadedSpec, schema: Any, seen: frozenset[str] = froze
     return False
 
 
-def _collect_operations(spec: LoadedSpec) -> list[tuple[str, str, dict[str, Any], str, list[Any]]]:
-    """Return list of (path_str, method, operation_dict, op_pointer, path_level_params)."""
-    out: list[tuple[str, str, dict[str, Any], str, list[Any]]] = []
+def _collect_item_operations(
+    spec: LoadedSpec,
+    item: dict[str, Any],
+    path_str: str,
+    item_ptr: str,
+    kind: str,
+    out: list[tuple[str, str, dict[str, Any], str, list[Any], list[Any], str]],
+) -> None:
+    path_params = item.get("parameters") if isinstance(item.get("parameters"), list) else []
+    path_servers = item.get("servers") if isinstance(item.get("servers"), list) else []
+
+    def _add_op(method_name: str, raw_op: Any, op_ptr: str) -> None:
+        op = spec.deref(raw_op)
+        if not isinstance(op, dict) or "__cyclic_ref__" in op:
+            return
+        out.append((path_str, method_name, op, op_ptr, path_params, path_servers, kind))
+        # Walk per-operation callbacks (OpenAPI 3.0-3.2)
+        callbacks = op.get("callbacks")
+        if isinstance(callbacks, dict) and kind != "callback":
+            for cb_name, raw_cb in callbacks.items():
+                cb_obj = spec.deref(raw_cb)
+                if not isinstance(cb_obj, dict) or "__cyclic_ref__" in cb_obj:
+                    continue
+                cb_base_ptr = join_pointer(op_ptr, "callbacks", cb_name)
+                for expr_url, raw_cb_item in cb_obj.items():
+                    if str(expr_url).startswith("x-"):
+                        continue
+                    cb_item = spec.deref(raw_cb_item)
+                    if not isinstance(cb_item, dict) or "__cyclic_ref__" in cb_item:
+                        continue
+                    cb_item_ptr = join_pointer(cb_base_ptr, expr_url)
+                    cb_label = f"callback:{cb_name} ({expr_url})"
+                    _collect_item_operations(spec, cb_item, cb_label, cb_item_ptr, "callback", out)
+
+    for method in HTTP_METHODS:
+        raw_op = item.get(method)
+        if isinstance(raw_op, dict):
+            _add_op(method, raw_op, join_pointer(item_ptr, method))
+    # OpenAPI 3.2 additionalOperations
+    add_ops = item.get("additionalOperations")
+    if isinstance(add_ops, dict):
+        for custom_method, raw_op in add_ops.items():
+            if isinstance(raw_op, dict):
+                _add_op(
+                    str(custom_method).lower(),
+                    raw_op,
+                    join_pointer(item_ptr, "additionalOperations", custom_method),
+                )
+
+
+def _collect_operations(
+    spec: LoadedSpec,
+) -> list[tuple[str, str, dict[str, Any], str, list[Any], list[Any], str]]:
+    """Return list of (path_str, method, operation_dict, op_pointer, path_level_params, path_level_servers, kind)."""
+    out: list[tuple[str, str, dict[str, Any], str, list[Any], list[Any], str]] = []
     paths = spec.raw.get("paths")
-    if not isinstance(paths, dict):
-        return out
+    if isinstance(paths, dict):
+        for path_str, raw_item in paths.items():
+            if str(path_str).startswith("x-"):
+                continue
+            path_ptr = join_pointer("", "paths", path_str)
+            item = spec.deref(raw_item)
+            if not isinstance(item, dict) or "__cyclic_ref__" in item:
+                continue
+            _collect_item_operations(spec, item, path_str, path_ptr, "path", out)
+
+    # OpenAPI 3.1 / 3.2 top-level webhooks
+    webhooks = spec.raw.get("webhooks")
+    if isinstance(webhooks, dict):
+        for wh_name, raw_wh in webhooks.items():
+            if str(wh_name).startswith("x-"):
+                continue
+            wh_ptr = join_pointer("", "webhooks", wh_name)
+            wh_item = spec.deref(raw_wh)
+            if not isinstance(wh_item, dict) or "__cyclic_ref__" in wh_item:
+                continue
+            _collect_item_operations(spec, wh_item, f"webhook:{wh_name}", wh_ptr, "webhook", out)
+
+    return out
+
+
+def _check_unresolved_refs(spec: LoadedSpec, findings: list[Finding]) -> None:
+    """Walk the spec (and resolved local file targets) to report unresolved/blocked $refs via API033."""
+    reported: set[tuple[str, str]] = set()
+    visited_docs: set[tuple[str, str]] = set()
+
+    def _walk(node: Any, pointer: str, current_doc: Any, current_dir: Path | None) -> None:
+        if isinstance(node, dict):
+            ref = node.get("$ref")
+            if isinstance(ref, str):
+                target, t_doc, t_dir, err = spec.resolve_ref_detailed(
+                    ref, current_doc=current_doc, current_dir=current_dir
+                )
+                if err is not None:
+                    rk = (pointer, ref)
+                    if rk not in reported:
+                        reported.add(rk)
+                        findings.append(
+                            _make_finding(
+                                spec,
+                                "API033",
+                                pointer,
+                                f"Unresolved $ref '{ref}': {err}",
+                                fix_snippet="Bundle referenced files locally inside the spec root directory or fix the broken $ref pointer.",
+                            )
+                        )
+                elif t_doc is not current_doc and isinstance(target, (dict, list)):
+                    doc_key = (str(t_dir or ""), ref)
+                    if doc_key not in visited_docs:
+                        visited_docs.add(doc_key)
+                        _walk(target, pointer, t_doc, t_dir)
+            for k, v in node.items():
+                if k == "$ref":
+                    continue
+                _walk(v, join_pointer(pointer, k), current_doc, current_dir)
+        elif isinstance(node, list):
+            for idx, item in enumerate(node):
+                _walk(item, join_pointer(pointer, idx), current_doc, current_dir)
+
+    _walk(spec.raw, "", spec.raw, spec.base_dir)
+
+
+def _check_servers_list(
+    spec: LoadedSpec,
+    servers: Any,
+    base_ptr: str,
+    context_label: str,
+    findings: list[Finding],
+) -> tuple[bool, bool]:
+    """Audit a 'servers' list (top-level, path-item, or operation-level) for API003 & versioning."""
+    has_plaintext = False
+    has_versioned = False
+    if not isinstance(servers, list):
+        return has_plaintext, has_versioned
+    prefix = f"{context_label}: " if context_label else ""
+    for idx, srv in enumerate(servers):
+        if not isinstance(srv, dict):
+            continue
+        url = str(srv.get("url") or "").strip()
+        srv_ptr = join_pointer(base_ptr, "servers", idx, "url")
+        if _VERSION_SEGMENT_RE.search(url):
+            has_versioned = True
+        if url.lower().startswith("http://"):
+            has_plaintext = True
+            sev = "warning" if _LOOPBACK_HTTP_RE.match(url) else "error"
+            findings.append(
+                _make_finding(
+                    spec,
+                    "API003",
+                    srv_ptr,
+                    f"{prefix}Server URL '{url}' uses plaintext http:// instead of https://",
+                    severity_override=sev,
+                    fix_snippet=f"url: {url.replace('http://', 'https://', 1)}",
+                )
+            )
+        elif "{scheme}" in url.lower():
+            variables = srv.get("variables") if isinstance(srv.get("variables"), dict) else {}
+            scheme_var = variables.get("scheme") if isinstance(variables.get("scheme"), dict) else {}
+            enum_v = scheme_var.get("enum") if isinstance(scheme_var.get("enum"), list) else []
+            if scheme_var.get("default") == "http" or "http" in enum_v:
+                has_plaintext = True
+                findings.append(
+                    _make_finding(
+                        spec,
+                        "API003",
+                        srv_ptr,
+                        f"{prefix}Server URL template '{url}' permits plaintext 'http' scheme",
+                        fix_snippet="Restrict server scheme variable to 'https'.",
+                    )
+                )
+    return has_plaintext, has_versioned
     for path_str, raw_item in paths.items():
         path_ptr = join_pointer("", "paths", path_str)
         item = spec.deref(raw_item)
@@ -331,11 +506,11 @@ def _check_response_schema_sensitive(
     if not isinstance(schema, dict):
         return
     ref = schema.get("$ref")
-    if isinstance(ref, str) and ref.startswith("#/"):
+    if isinstance(ref, str):
         if ref in seen_refs:
             return
-        resolved = spec.resolve_ref(ref)
-        if isinstance(resolved, dict):
+        resolved = spec.deref({"$ref": ref})
+        if isinstance(resolved, dict) and "__cyclic_ref__" not in resolved and resolved.get("$ref") != ref:
             _check_response_schema_sensitive(spec, resolved, pointer, op_label, findings, seen_refs | {ref}, reported)
             return
 
@@ -400,11 +575,11 @@ def _check_request_schema(
     if not isinstance(schema, dict):
         return
     ref = schema.get("$ref")
-    if isinstance(ref, str) and ref.startswith("#/"):
+    if isinstance(ref, str):
         if ref in seen_refs:
             return
-        resolved = spec.resolve_ref(ref)
-        if isinstance(resolved, dict):
+        resolved = spec.deref({"$ref": ref})
+        if isinstance(resolved, dict) and "__cyclic_ref__" not in resolved and resolved.get("$ref") != ref:
             _check_request_schema(
                 spec,
                 resolved,
@@ -646,44 +821,45 @@ def _audit_spec(spec: LoadedSpec) -> AuditResult:
     info = raw.get("info") if isinstance(raw.get("info"), dict) else {}
     title = str(info.get("title") or "Untitled API")
 
+    # --- Unresolved / Blocked $ref check (API033) ---
+    _check_unresolved_refs(spec, findings)
+
+    # --- Operations (collected early so path/op servers also inform API003 & API005) ---
+    operations = _collect_operations(spec)
+
     # --- Servers & Transport (API003, API023) ---
     servers = raw.get("servers") if isinstance(raw.get("servers"), list) else []
-    has_plaintext_server = False
-    has_versioned_url = False
+    has_plaintext_server, has_versioned_url = _check_servers_list(spec, servers, "", "", findings)
 
-    for idx, srv in enumerate(servers):
-        if not isinstance(srv, dict):
-            continue
-        url = str(srv.get("url") or "").strip()
-        srv_ptr = join_pointer("", "servers", idx, "url")
-        if _VERSION_SEGMENT_RE.search(url):
-            has_versioned_url = True
-        if url.lower().startswith("http://"):
-            has_plaintext_server = True
-            sev = "warning" if _LOOPBACK_HTTP_RE.match(url) else "error"
-            findings.append(
-                _make_finding(
-                    spec,
-                    "API003",
-                    srv_ptr,
-                    f"Server URL '{url}' uses plaintext http:// instead of https://",
-                    severity_override=sev,
-                    fix_snippet=f"url: {url.replace('http://', 'https://', 1)}",
-                )
-            )
-        elif "{scheme}" in url.lower():
-            variables = srv.get("variables") if isinstance(srv.get("variables"), dict) else {}
-            scheme_var = variables.get("scheme") if isinstance(variables.get("scheme"), dict) else {}
-            enum_v = scheme_var.get("enum") if isinstance(scheme_var.get("enum"), list) else []
-            if scheme_var.get("default") == "http" or "http" in enum_v:
+    # Path-item and operation-level server overrides (including webhooks & callbacks)
+    checked_path_server_ptrs: set[str] = set()
+    for path_str, method, op, op_ptr, _path_params, path_servers, kind in operations:
+        parent_ptr = op_ptr.rsplit("/", 1)[0] if "/" in op_ptr else ""
+        if path_servers and parent_ptr not in checked_path_server_ptrs:
+            checked_path_server_ptrs.add(parent_ptr)
+            pt, ver = _check_servers_list(spec, path_servers, parent_ptr, f"{path_str}", findings)
+            has_plaintext_server = has_plaintext_server or pt
+            has_versioned_url = has_versioned_url or ver
+        op_servers = op.get("servers") if isinstance(op.get("servers"), list) else []
+        if op_servers:
+            pt, ver = _check_servers_list(spec, op_servers, op_ptr, f"{method.upper()} {path_str}", findings)
+            has_plaintext_server = has_plaintext_server or pt
+            has_versioned_url = has_versioned_url or ver
+        # Literal plaintext http:// callback URL expression
+        if kind == "callback" and "(http://" in path_str.lower():
+            m_url = re.search(r"\((http://[^)]+)\)", path_str, re.IGNORECASE)
+            if m_url:
+                cb_url = m_url.group(1)
                 has_plaintext_server = True
+                sev = "warning" if _LOOPBACK_HTTP_RE.match(cb_url) else "error"
                 findings.append(
                     _make_finding(
                         spec,
                         "API003",
-                        srv_ptr,
-                        f"Server URL template '{url}' permits plaintext 'http' scheme",
-                        fix_snippet="Restrict server scheme variable to 'https'.",
+                        parent_ptr or op_ptr,
+                        f"{method.upper()} {path_str}: callback URL '{cb_url}' uses plaintext http:// instead of https://",
+                        severity_override=sev,
+                        fix_snippet=cb_url.replace("http://", "https://", 1),
                     )
                 )
 
@@ -753,6 +929,22 @@ def _audit_spec(spec: LoadedSpec) -> AuditResult:
                             fix_snippet="Use 'authorizationCode' with PKCE or 'clientCredentials'.",
                         )
                     )
+                if isinstance(flow_obj, dict):
+                    for url_field in ("authorizationUrl", "tokenUrl", "refreshUrl"):
+                        uval = flow_obj.get(url_field)
+                        if isinstance(uval, str) and uval.strip().lower().startswith("http://"):
+                            u_clean = uval.strip()
+                            sev = "warning" if _LOOPBACK_HTTP_RE.match(u_clean) else "error"
+                            findings.append(
+                                _make_finding(
+                                    spec,
+                                    "API034",
+                                    join_pointer(f_ptr, url_field),
+                                    f"Security scheme '{scheme_name}' OAuth2 '{flow_name}.{url_field}' uses plaintext http:// ({u_clean})",
+                                    severity_override=sev,
+                                    fix_snippet=f"{url_field}: {u_clean.replace('http://', 'https://', 1)}",
+                                )
+                            )
                 if isinstance(flow_obj, dict) and isinstance(flow_obj.get("scopes"), dict):
                     for scope_name in flow_obj["scopes"]:
                         if str(scope_name).strip().lower() in _BROAD_OAUTH_SCOPES:
@@ -765,6 +957,23 @@ def _audit_spec(spec: LoadedSpec) -> AuditResult:
                                     fix_snippet="Replace broad scope with granular '<resource>:<action>' scopes.",
                                 )
                             )
+
+        # API034: OpenID Connect discovery URL over plaintext HTTP
+        if s_type == "openidconnect":
+            oidc_url = scheme.get("openIdConnectUrl")
+            if isinstance(oidc_url, str) and oidc_url.strip().lower().startswith("http://"):
+                u_clean = oidc_url.strip()
+                sev = "warning" if _LOOPBACK_HTTP_RE.match(u_clean) else "error"
+                findings.append(
+                    _make_finding(
+                        spec,
+                        "API034",
+                        join_pointer(s_ptr, "openIdConnectUrl"),
+                        f"Security scheme '{scheme_name}' openIdConnectUrl uses plaintext http:// ({u_clean})",
+                        severity_override=sev,
+                        fix_snippet=f"openIdConnectUrl: {u_clean.replace('http://', 'https://', 1)}",
+                    )
+                )
 
     # Check global security references (API008)
     global_security = raw.get("security") if isinstance(raw.get("security"), list) else None
@@ -784,7 +993,6 @@ def _audit_spec(spec: LoadedSpec) -> AuditResult:
                         )
 
     # --- Operations ---
-    operations = _collect_operations(spec)
     if len(operations) > 50:
         findings.append(
             _make_finding(
@@ -798,7 +1006,8 @@ def _audit_spec(spec: LoadedSpec) -> AuditResult:
 
     # Check API versioning across paths (API023)
     if operations and not has_versioned_url:
-        if not any(_VERSION_SEGMENT_RE.search(p) for p, _, _, _, _ in operations):
+        path_only_ops = [p for p, _, _, _, _, _, k in operations if k == "path"]
+        if path_only_ops and not any(_VERSION_SEGMENT_RE.search(p) for p in path_only_ops):
             findings.append(
                 _make_finding(
                     spec,
@@ -811,7 +1020,7 @@ def _audit_spec(spec: LoadedSpec) -> AuditResult:
 
     seen_op_ids: dict[str, str] = {}
 
-    for path_str, method, op, op_ptr, path_params in operations:
+    for path_str, method, op, op_ptr, path_params, _path_servers, kind in operations:
         op_label = f"{method.upper()} {path_str}"
         reported_keys: set[tuple[str, str, str]] = set()
 
@@ -863,6 +1072,51 @@ def _audit_spec(spec: LoadedSpec) -> AuditResult:
                 # Explicitly empty security: [{}] on read-only endpoint is intentional public read,
                 # whereas security: [] with nothing at all was caught above.
                 pass
+
+        # --- Function-Level Authorization / BFLA (API035) ---
+        op_id_raw = str(op.get("operationId") or "")
+        is_privileged_op = (
+            bool(_ADMIN_PATH_RE.search(path_str))
+            or method == "delete"
+            or any(kw in op_id_raw.lower() for kw in _PRIVILEGED_OPID_KEYWORDS)
+        )
+        if is_privileged_op and effective_sec:
+            sec_ptr_base = join_pointer(op_ptr, "security") if op_sec is not None else "/security"
+            for s_idx, req in enumerate(effective_sec):
+                if not isinstance(req, dict) or not req:
+                    continue
+                for sname, raw_scopes in req.items():
+                    scheme = spec.deref(sec_schemes.get(sname))
+                    if not isinstance(scheme, dict):
+                        continue
+                    s_type = str(scheme.get("type") or "").lower()
+                    if s_type not in ("oauth2", "openidconnect"):
+                        continue
+                    scope_list = (
+                        [str(sc).strip() for sc in raw_scopes if isinstance(sc, str) and str(sc).strip()]
+                        if isinstance(raw_scopes, list)
+                        else []
+                    )
+                    if not scope_list:
+                        findings.append(
+                            _make_finding(
+                                spec,
+                                "API035",
+                                join_pointer(sec_ptr_base, s_idx, sname),
+                                f"{op_label}: privileged/destructive operation uses OAuth/OIDC scheme '{sname}' with empty scopes '[]' (BFLA risk)",
+                                fix_snippet=f"security:\n  - {sname}: ['admin:write']",
+                            )
+                        )
+                    elif not any(_PRIVILEGED_SCOPE_RE.search(sc) for sc in scope_list):
+                        findings.append(
+                            _make_finding(
+                                spec,
+                                "API035",
+                                join_pointer(sec_ptr_base, s_idx, sname),
+                                f"{op_label}: privileged/destructive operation only requires non-privileged scopes {scope_list} on '{sname}' (missing explicit admin/write/delete/manage scope)",
+                                fix_snippet=f"Require an explicit privileged scope (e.g. 'admin:write' or 'resource:delete') on '{sname}'.",
+                            )
+                        )
 
         # --- Agent Usability: operationId & description (API026, API027, API028) ---
         op_id = op.get("operationId")
@@ -1243,15 +1497,31 @@ def _audit_spec(spec: LoadedSpec) -> AuditResult:
     )
 
 
-def audit_text(text: str, target: str = "<spec>", input_format: str = "auto") -> AuditResult:
-    """Audit OpenAPI JSON/YAML text offline."""
-    spec = load_spec_text(text, target=target, input_format=input_format)
+def audit_text(
+    text: str,
+    target: str = "<spec>",
+    input_format: str = "auto",
+    base_dir: Path | None = None,
+    allow_parent_refs: bool = False,
+) -> AuditResult:
+    """Audit OpenAPI/Swagger JSON/YAML text offline."""
+    spec = load_spec_text(
+        text,
+        target=target,
+        input_format=input_format,
+        base_dir=base_dir,
+        allow_parent_refs=allow_parent_refs,
+    )
     return _audit_spec(spec)
 
 
-def audit_file(path: Path, input_format: str = "auto") -> AuditResult:
-    """Audit a local OpenAPI JSON/YAML file offline."""
-    spec = load_spec_file(path, input_format=input_format)
+def audit_file(
+    path: Path,
+    input_format: str = "auto",
+    allow_parent_refs: bool = False,
+) -> AuditResult:
+    """Audit a local OpenAPI/Swagger JSON/YAML file offline."""
+    spec = load_spec_file(path, input_format=input_format, allow_parent_refs=allow_parent_refs)
     return _audit_spec(spec)
 
 

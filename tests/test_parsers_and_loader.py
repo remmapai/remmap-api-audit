@@ -132,10 +132,13 @@ class TestLoader(unittest.TestCase):
             spec = load_spec_text(f'openapi: "{ver}"\ninfo:\n  title: T\n  version: "1"\npaths: {{}}\n')
             self.assertEqual(spec.openapi_version, ver)
 
-    def test_swagger_20_rejected(self) -> None:
+    def test_swagger_20_supported_and_12_rejected(self) -> None:
+        spec = load_spec_text('swagger: "2.0"\ninfo:\n  title: Legacy\n  version: "1"\npaths: {}\n')
+        self.assertEqual(spec.openapi_version, "2.0")
+        self.assertTrue(spec.is_swagger_20)
         with self.assertRaises(OpenAPILoadError) as ctx:
-            load_spec_text('swagger: "2.0"\ninfo:\n  title: Old\n  version: "1"\npaths: {}\n')
-        self.assertIn("Swagger 2.0", str(ctx.exception))
+            load_spec_text('swagger: "1.2"\ninfo:\n  title: VeryOld\n  version: "1"\npaths: {}\n')
+        self.assertIn("Swagger", str(ctx.exception))
 
     def test_unsupported_version_rejected(self) -> None:
         with self.assertRaises(OpenAPILoadError):

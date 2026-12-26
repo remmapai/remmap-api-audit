@@ -387,6 +387,36 @@ _RULE_LIST: list[Rule] = [
         description="A single operation exposes more than 20 parameters or the specification defines more than 50 operations, degrading agent tool-selection accuracy.",
         remediation="Split large specifications into domain-scoped OpenAPI documents and group excessive query parameters into structured filters.",
     ),
+    Rule(
+        id="API033",
+        title="Unresolved external or missing $ref reference",
+        severity="warning",
+        category="operational",
+        owasp="API9:2023 Improper Inventory Management",
+        cwe="CWE-1059",
+        description="A '$ref' points to a remote URL, a path outside the spec root directory, a missing local file, or a non-existent JSON Pointer fragment, leaving referenced operations or schemas unaudited.",
+        remediation="Bundle external schemas locally within the specification root directory, fix broken JSON Pointer targets, or pass '--allow-parent-refs' only for trusted multi-directory layouts.",
+    ),
+    Rule(
+        id="API034",
+        title="Plaintext HTTP URL in OAuth 2.0 or OpenID Connect scheme",
+        severity="error",
+        category="auth-transport",
+        owasp="API8:2023 Security Misconfiguration",
+        cwe="CWE-319",
+        description="An OAuth 2.0 flow URL (authorizationUrl, tokenUrl, refreshUrl) or OpenID Connect discovery URL uses plaintext 'http://' instead of 'https://', exposing tokens and authorization codes in transit.",
+        remediation="Use 'https://' for all OAuth 2.0 and OpenID Connect endpoints.",
+    ),
+    Rule(
+        id="API035",
+        title="Privileged or destructive operation lacks explicit privileged OAuth scope",
+        severity="error",
+        category="auth-transport",
+        owasp="API5:2023 Broken Function Level Authorization",
+        cwe="CWE-285",
+        description="An administrative, internal, bulk, or DELETE operation protected by OAuth 2.0 / OpenID Connect either specifies empty scopes ('[]') or lacks an explicit privileged scope (such as admin, write, delete, or manage).",
+        remediation="Assign explicit least-privilege administrative or write/delete OAuth scopes (e.g. 'admin:write' or 'users:delete') to privileged and destructive endpoints.",
+    ),
 ]
 
 RULES: dict[str, Rule] = {r.id: r for r in _RULE_LIST}
