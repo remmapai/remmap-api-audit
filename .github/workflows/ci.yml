@@ -1,0 +1,32 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unit tests
+        env:
+          PYTHONPATH: src
+        run: python -m unittest discover -s tests -v
+      - name: CLI smoke check
+        env:
+          PYTHONPATH: src
+        run: |
+          python -m remmap_api_audit --version
+          python -m remmap_api_audit list-rules
+          python -m remmap_api_audit audit examples/hardened-openapi.yaml --fail-on warning
+          python -m remmap_api_audit audit examples/vulnerable-openapi.yaml --format sarif --fail-on none --output api-audit.sarif
+          python -m remmap_api_audit audit examples/openapi-3.1.json --format html --fail-on none --output api-audit.html
+          python -m remmap_api_audit audit examples/openapi-3.1.json --format markdown --fail-on none
+          python -c "import json; d = json.load(open('api-audit.sarif')); assert d['version'] == '2.1.0' and len(d['runs'][0]['results']) > 0"
