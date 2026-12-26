@@ -1,0 +1,43 @@
+name: "RemMap API Audit"
+description: "Offline OpenAPI 3.0-3.2 OWASP API Top 10 security and AI agent usability auditor with SARIF 2.1.0 output."
+author: "RemMap"
+branding:
+  icon: "shield"
+  color: "blue"
+inputs:
+  path:
+    description: "OpenAPI JSON/YAML file or directory to audit"
+    required: true
+  fail-on:
+    description: "Minimum severity to fail CI: error, warning, info, none"
+    required: false
+    default: "error"
+  format:
+    description: "Console report format: text, json, markdown, html, sarif"
+    required: false
+    default: "text"
+  sarif-file:
+    description: "Optional path to write SARIF 2.1.0 report"
+    required: false
+    default: ""
+  baseline:
+    description: "Optional path to baseline JSON file"
+    required: false
+    default: ""
+  changed-since:
+    description: "Optional git ref to audit only changed OpenAPI files"
+    required: false
+    default: ""
+runs:
+  using: "composite"
+  steps:
+    - name: Run remmap-api-audit
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_CHANGED_SINCE: ${{ inputs.changed-since }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/action-run.sh"

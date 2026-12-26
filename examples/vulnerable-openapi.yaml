@@ -1,0 +1,100 @@
+openapi: "3.0.3"
+info:
+  title: Vulnerable Demo API
+  version: "0.1.0"
+servers:
+  - url: http://api.example.com
+components:
+  securitySchemes:
+    queryKey:
+      type: apiKey
+      in: query
+      name: api_key
+    basicAuth:
+      type: http
+      scheme: basic
+    legacyOAuth:
+      type: oauth2
+      flows:
+        implicit:
+          authorizationUrl: https://auth.example.com/authorize
+          scopes:
+            "*": Full access to everything
+  schemas:
+    UserAccount:
+      type: object
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+        api_key:
+          type: string
+        is_admin:
+          type: boolean
+        webhook_url:
+          type: string
+          format: uri
+        tags:
+          type: array
+          items:
+            type: string
+        quota:
+          type: integer
+paths:
+  /users:
+    get:
+      responses:
+        "200":
+          description: All users
+          headers:
+            Access-Control-Allow-Origin:
+              schema:
+                type: string
+                default: "*"
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/UserAccount"
+    post:
+      security:
+        - {}
+      requestBody:
+        content:
+          "*/*":
+            schema:
+              $ref: "#/components/schemas/UserAccount"
+      responses:
+        "201":
+          description: Created
+  /users/{id}:
+    get:
+      operationId: getUser
+      deprecated: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: User found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserAccount"
+    delete:
+      operationId: getUser
+      summary: Del
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Deleted

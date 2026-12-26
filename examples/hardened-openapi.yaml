@@ -1,0 +1,201 @@
+openapi: "3.1.0"
+info:
+  title: Hardened Orders API
+  version: "1.0.0"
+  description: Production-hardened example OpenAPI 3.1 specification.
+servers:
+  - url: https://api.example.com/v1
+    description: Production HTTPS endpoint
+security:
+  - oauth2Auth:
+      - orders:read
+components:
+  securitySchemes:
+    oauth2Auth:
+      type: oauth2
+      flows:
+        authorizationCode:
+          authorizationUrl: https://auth.example.com/oauth/authorize
+          tokenUrl: https://auth.example.com/oauth/token
+          scopes:
+            orders:read: Read customer orders
+            orders:write: Create or update customer orders
+  schemas:
+    Order:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Unique order identifier
+          example: "550e8400-e29b-41d4-a716-446655440000"
+        status:
+          type: string
+          enum: [pending, paid, shipped]
+          description: Current fulfillment state
+          example: "paid"
+        total_cents:
+          type: integer
+          minimum: 0
+          maximum: 10000000
+          description: Total order value in minor currency units
+          example: 4999
+    CreateOrderRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - sku
+        - quantity
+      properties:
+        sku:
+          type: string
+          maxLength: 64
+          description: Product SKU code to order
+          example: "WIDGET-01"
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: Number of units to order
+          example: 2
+        tags:
+          type: array
+          maxItems: 10
+          description: Optional order labels
+          items:
+            type: string
+            maxLength: 32
+          example: ["priority"]
+    ErrorResponse:
+      type: object
+      properties:
+        title:
+          type: string
+          example: "Validation failed"
+        detail:
+          type: string
+          example: "quantity must be between 1 and 100"
+paths:
+  /v1/orders:
+    get:
+      operationId: listOrders
+      summary: List paginated customer orders
+      description: Returns a bounded page of orders visible to the authenticated caller.
+      parameters:
+        - name: limit
+          in: query
+          description: Maximum number of orders to return per page
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: cursor
+          in: query
+          description: Opaque pagination cursor from the previous response
+          schema:
+            type: string
+            maxLength: 128
+      responses:
+        "200":
+          description: Paginated list of orders
+          headers:
+            RateLimit-Limit:
+              description: Requests allowed per window
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Order"
+              example:
+                - id: "550e8400-e29b-41d4-a716-446655440000"
+                  status: "paid"
+                  total_cents: 4999
+        "400":
+          description: Invalid query parameters
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          description: Missing or invalid bearer token
+        "403":
+          description: Insufficient scope for listing orders
+        "429":
+          description: Too Many Requests
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying
+              schema:
+                type: integer
+    post:
+      operationId: createOrder
+      summary: Create a new customer order
+      description: Validates SKU and quantity and creates a pending order for the authenticated caller.
+      security:
+        - oauth2Auth:
+            - orders:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateOrderRequest"
+            example:
+              sku: "WIDGET-01"
+              quantity: 2
+              tags: ["priority"]
+      responses:
+        "201":
+          description: Order created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+              example:
+                id: "550e8400-e29b-41d4-a716-446655440000"
+                status: "pending"
+                total_cents: 4999
+        "400":
+          description: Request body validation error
+        "401":
+          description: Unauthorized
+        "403":
+          description: Forbidden
+        "429":
+          description: Too Many Requests
+  /v1/orders/{orderId}:
+    get:
+      operationId: getOrderById
+      summary: Retrieve a single order by UUID
+      description: Fetches full order details for the given UUID if owned by the caller.
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          description: UUID of the order to retrieve
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Order details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+              example:
+                id: "550e8400-e29b-41d4-a716-446655440000"
+                status: "paid"
+                total_cents: 4999
+        "400":
+          description: Invalid order UUID
+        "401":
+          description: Unauthorized
+        "403":
+          description: Forbidden
+        "429":
+          description: Too Many Requests
